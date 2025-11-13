@@ -242,8 +242,15 @@ const DashboardPage: React.FC<DashboardPageProps> = ({
     const allVisibleObjectives = useMemo(() => objectives.filter(o => !o.isArchived), [objectives]);
 
     const visibleObjectives = useMemo(() => {
-        if (currentQuarterFilter === 'all') return allVisibleObjectives;
-        return allVisibleObjectives.filter(o => o.quarter === currentQuarterFilter);
+        console.log('Filtering objectives. Current filter:', currentQuarterFilter);
+        console.log('All visible objectives:', allVisibleObjectives.map(o => ({ id: o.id, title: o.title, quarter: o.quarter })));
+        if (currentQuarterFilter === 'all') {
+            console.log('Filter is "all", returning all objectives');
+            return allVisibleObjectives;
+        }
+        const filtered = allVisibleObjectives.filter(o => o.quarter === currentQuarterFilter);
+        console.log('Filtered objectives:', filtered.map(o => ({ id: o.id, title: o.title, quarter: o.quarter })));
+        return filtered;
     }, [allVisibleObjectives, currentQuarterFilter]);
 
     const seasonColors: { [key: string]: string } = {
@@ -362,6 +369,14 @@ const DashboardPage: React.FC<DashboardPageProps> = ({
                                 <div className="w-28 px-2 py-2 flex-shrink-0"></div>
                             </div>
                             
+                            {visibleObjectives.length === 0 && (
+                                <div className="p-8 text-center text-gray-500 dark:text-slate-400">
+                                    <p>هیچ هدفی برای این فیلتر یافت نشد.</p>
+                                    <p className="text-xs mt-2">فیلتر فعلی: {currentQuarterFilter}</p>
+                                    <p className="text-xs">تعداد کل اهداف: {objectives.length}</p>
+                                    <p className="text-xs">اهداف قابل مشاهده: {allVisibleObjectives.length}</p>
+                                </div>
+                            )}
                             {visibleObjectives.map(obj => (
                                 <div key={obj.id}>
                                     <ObjectiveRow

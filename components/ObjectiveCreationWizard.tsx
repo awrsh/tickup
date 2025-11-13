@@ -1,9 +1,12 @@
-import React, { useState } from 'react';
+import React, { useState, useMemo } from 'react';
 import { Objective, KeyResult, User, StyleSettings, ObjectiveCategoryId, KRCategory, KRType } from '../types';
 import { AIPrompts } from '../services/geminiService';
 import NewObjectiveForm from './NewObjectiveForm';
 import NewKeyResultForm from './NewKeyResultForm';
 import { CheckCircleIcon, TrophyIcon, TrashIcon } from './Icons';
+import { useCreatePurposeMutation, getFindMyPurposesQueryQueryKey } from '../services/api/purposes';
+import { useCreateSeasonMutation, useFindAllSeasonsQuery, getFindAllSeasonsQueryQueryKey } from '../services/api/seasons';
+import { useQueryClient } from '@tanstack/react-query';
 
 const STEPS = [
     { number: 1, title: 'ایجاد هدف' },
@@ -86,14 +89,35 @@ const KeyResultsStep: React.FC<KeyResultsStepProps> = ({ objective, keyResults, 
     );
 };
 
-const ConfirmationStep: React.FC<{ onFinish: () => void }> = ({ onFinish }) => (
+const ConfirmationStep: React.FC<{ onFinish: () => void; isLoading?: boolean; error?: string }> = ({ onFinish, isLoading = false, error }) => (
     <div className="p-8 text-center flex flex-col items-center justify-center h-full">
-        <div className="w-24 h-24 bg-green-100 rounded-full flex items-center justify-center mb-6">
-            <TrophyIcon className="w-16 h-16 text-green-600" />
-        </div>
-        <h2 className="text-2xl font-bold text-brand-text">آفرین!</h2>
-        <p className="text-brand-subtext mt-2 max-w-sm mx-auto">هدف شما با موفقیت ایجاد شد و آماده تلاش هدفمند هستی.</p>
-        <button onClick={onFinish} className="mt-8 px-6 py-3 bg-brand-primary text-white rounded-lg font-semibold shadow-lg hover:bg-blue-700">پایان و مشاهده اهداف</button>
+        {isLoading ? (
+            <>
+                <div className="w-24 h-24 bg-blue-100 rounded-full flex items-center justify-center mb-6 animate-spin">
+                    <div className="w-12 h-12 border-4 border-blue-600 border-t-transparent rounded-full"></div>
+                </div>
+                <h2 className="text-2xl font-bold text-brand-text">در حال ایجاد هدف...</h2>
+                <p className="text-brand-subtext mt-2 max-w-sm mx-auto">لطفاً صبر کنید</p>
+            </>
+        ) : error ? (
+            <>
+                <div className="w-24 h-24 bg-red-100 rounded-full flex items-center justify-center mb-6">
+                    <span className="text-4xl text-red-600">✕</span>
+                </div>
+                <h2 className="text-2xl font-bold text-brand-text">خطا</h2>
+                <p className="text-brand-subtext mt-2 max-w-sm mx-auto text-red-600">{error}</p>
+                <button onClick={onFinish} className="mt-8 px-6 py-3 bg-brand-primary text-white rounded-lg font-semibold shadow-lg hover:bg-blue-700">تلاش مجدد</button>
+            </>
+        ) : (
+            <>
+                <div className="w-24 h-24 bg-green-100 rounded-full flex items-center justify-center mb-6">
+                    <TrophyIcon className="w-16 h-16 text-green-600" />
+                </div>
+                <h2 className="text-2xl font-bold text-brand-text">آفرین!</h2>
+                <p className="text-brand-subtext mt-2 max-w-sm mx-auto">هدف شما با موفقیت ایجاد شد و آماده تلاش هدفمند هستی.</p>
+                <button onClick={onFinish} className="mt-8 px-6 py-3 bg-brand-primary text-white rounded-lg font-semibold shadow-lg hover:bg-blue-700">پایان و مشاهده اهداف</button>
+            </>
+        )}
     </div>
 );
 
@@ -113,11 +137,65 @@ const ObjectiveCreationWizard: React.FC<ObjectiveCreationWizardProps> = (props) 
     const [step, setStep] = useState(1);
     const [objectiveData, setObjectiveData] = useState<Omit<Objective, 'id' | 'keyResults'> | null>(null);
     const [keyResults, setKeyResults] = useState<Omit<KeyResult, 'id'>[]>([]);
+    const [error, setError] = useState<string>('');
+    const queryClient = useQueryClient();
+    const accessToken = typeof window !== 'undefined' ? localStorage.getItem('tickup_access_token') : null;
+
+    // Fetch seasons
+    const { data: seasonsData } = useFindAllSeasonsQuery({
+        query: {
+            enabled: props.isOpen && !!accessToken,
+            queryKey: getFindAllSeasonsQueryQueryKey()
+        },
+        axios: {
+            headers: {
+                Authorization: `Bearer ${accessToken}`
+            }
+        }
+    });
+
+    const seasons = useMemo(() => seasonsData?.data?.data || [], [seasonsData]);
+
+    // Create season mutation
+    const createSeasonMutation = useCreateSeasonMutation({
+        axios: {
+            headers: {
+                Authorization: `Bearer ${accessToken}`
+            }
+        },
+        mutation: {
+            onSuccess: () => {
+                queryClient.invalidateQueries({ queryKey: getFindAllSeasonsQueryQueryKey() });
+            }
+        }
+    });
+
+    // Create purpose mutation
+    const createPurposeMutation = useCreatePurposeMutation({
+        axios: {
+            headers: {
+                Authorization: `Bearer ${accessToken}`
+            }
+        },
+        mutation: {
+            onSuccess: () => {
+                // Invalidate purposes queries to refresh the list
+                queryClient.invalidateQueries({ queryKey: getFindMyPurposesQueryQueryKey() });
+                // Still call the original onSubmit for local state management
+                props.onSubmit(objectiveData!, keyResults);
+                handleClose();
+            },
+            onError: (err: any) => {
+                setError(err?.response?.data?.message || 'خطا در ایجاد هدف. لطفاً دوباره تلاش کنید.');
+            }
+        }
+    });
     
     const handleClose = () => {
         setStep(1);
         setObjectiveData(null);
         setKeyResults([]);
+        setError('');
         props.onClose();
     };
 
@@ -133,10 +211,90 @@ const ObjectiveCreationWizard: React.FC<ObjectiveCreationWizardProps> = (props) 
     const handleDeleteKeyResult = (indexToDelete: number) => {
         setKeyResults(prev => prev.filter((_, index) => index !== indexToDelete));
     };
+
+    // Helper function to find or create season from quarter string
+    const getSeasonId = async (quarter: string | undefined): Promise<number | undefined> => {
+        if (!quarter) return undefined;
+
+        // Parse quarter string (e.g., "1404-Q1")
+        const [year, q] = quarter.split('-');
+        if (!year || !q) return undefined;
+
+        // Map quarter to season name
+        const quarterMap: { [key: string]: string } = {
+            'Q1': 'بهار',
+            'Q2': 'تابستان',
+            'Q3': 'پاییز',
+            'Q4': 'زمستان'
+        };
+        const seasonName = quarterMap[q];
+        if (!seasonName) return undefined;
+
+        // Create season title (e.g., "Q1 - بهار 1404")
+        const seasonTitle = `Q${q.slice(1)} - ${seasonName} ${year}`;
+
+        // Try to find existing season
+        const existingSeason = seasons.find(s => s.title === seasonTitle);
+        if (existingSeason) {
+            return existingSeason.id;
+        }
+
+        // Create new season if not found
+        try {
+            const response = await createSeasonMutation.mutateAsync({
+                data: { title: seasonTitle }
+            });
+            return response.data.id;
+        } catch (err) {
+            console.error('Error creating season:', err);
+            return undefined;
+        }
+    };
+
+    // Helper function to find parent purpose ID
+    const getParentPurposeId = (parentId: string | undefined): number | undefined => {
+        if (!parentId) return undefined;
+        
+        // Find the parent objective in the local objectives list
+        const parentObjective = props.objectives.find(obj => obj.id === parentId);
+        // Note: This assumes the parent objective was created via API and has a numeric ID
+        // If objectives are stored locally with string IDs, we might need to fetch from API
+        // For now, we'll return undefined if parentId is a string (local ID)
+        // The API expects a number, so we'd need to map local IDs to API IDs
+        // This is a limitation - we'd need to fetch purposes from API to get the real IDs
+        return undefined; // TODO: Implement proper parent ID mapping
+    };
     
-    const handleFinish = () => {
+    const handleFinish = async () => {
         if (!objectiveData) return;
-        props.onSubmit(objectiveData, keyResults);
+        
+        setError('');
+        
+        try {
+            // Get season ID if quarter is provided
+            const seasonId = await getSeasonId(objectiveData.quarter);
+            
+            // Get parent purpose ID (alignmentOkrId)
+            const alignmentOkrId = getParentPurposeId(objectiveData.parentId);
+            
+            // Map Objective data to CreatePurposeDto
+            const purposeData = {
+                title: objectiveData.title,
+                summary: objectiveData.description || undefined,
+                color: objectiveData.color || undefined,
+                deadLine: objectiveData.endDate || undefined,
+                seasonId: seasonId,
+                alignmentOkrId: alignmentOkrId
+            };
+
+            // Create the purpose via API
+            // Note: We're skipping key results (step 2) as requested
+            createPurposeMutation.mutate({
+                data: purposeData
+            });
+        } catch (err: any) {
+            setError(err?.response?.data?.message || 'خطا در ایجاد هدف. لطفاً دوباره تلاش کنید.');
+        }
     };
 
     const renderStepContent = () => {
@@ -158,7 +316,7 @@ const ObjectiveCreationWizard: React.FC<ObjectiveCreationWizardProps> = (props) 
                     />
                 );
             case 3:
-                return <ConfirmationStep onFinish={handleFinish} />;
+                return <ConfirmationStep onFinish={handleFinish} isLoading={createPurposeMutation.isPending || createSeasonMutation.isPending} error={error} />;
             default:
                 return null;
         }

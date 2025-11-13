@@ -22,7 +22,7 @@ const ConfirmationModal: React.FC<ConfirmationModalProps> = ({
 }) => {
   return (
     <Modal isOpen={isOpen} onClose={onClose} title={title}>
-      <div>
+      <div className="p-4">
         <p className="text-brand-subtext">{message}</p>
         <div className="flex justify-end pt-6 space-x-2 space-x-reverse">
           <button
