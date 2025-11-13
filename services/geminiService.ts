@@ -1,12 +1,48 @@
-import { GoogleGenAI, Type, GenerateContentResponse } from "@google/genai";
 // FIX: Added missing imports
 import { KRType, SuggestedKR, Objective, User, SuggestedPerspective, CompanyVision, KeyResult, SuggestedObjectiveWithKRs, MicroLearning, QuizQuestion, Task, FoundationSkill, Specialization, AISuggestedSkill, AITaskEstimation, AISuggestedRisk, AITalentSuggestion, RiskLevel, SuggestedApproach, SuggestedStrategy, FormFieldType } from '../types';
 
-if (!process.env.API_KEY) {
-  console.warn("API_KEY environment variable not set. AI features will be disabled.");
+if (!process.env.OPENROUTER_API_KEY) {
+  console.warn("OPENROUTER_API_KEY environment variable not set. AI features will be disabled.");
 }
 
-const ai = new GoogleGenAI({ apiKey: process.env.API_KEY! });
+// OpenRouter API configuration
+const OPENROUTER_API_URL = 'https://openrouter.ai/api/v1/chat/completions';
+const DEFAULT_MODEL = 'openrouter/polaris-alpha';
+
+// Helper function to call OpenRouter API
+async function callOpenRouter(
+  messages: Array<{ role: 'system' | 'user' | 'assistant'; content: string }>,
+  responseFormat?: { type: 'json_object' } | { type: 'json_schema'; json_schema: any },
+  temperature: number = 0.7
+): Promise<string> {
+  if (!process.env.OPENROUTER_API_KEY) {
+    throw new Error("OpenRouter API key is not configured.");
+  }
+
+  const response = await fetch(OPENROUTER_API_URL, {
+    method: 'POST',
+    headers: {
+      'Authorization': `Bearer ${process.env.OPENROUTER_API_KEY}`,
+      'Content-Type': 'application/json',
+      'HTTP-Referer': process.env.OPENROUTER_HTTP_REFERER || window.location.origin,
+      'X-Title': process.env.OPENROUTER_APP_NAME || 'TickUp',
+    },
+    body: JSON.stringify({
+      model: DEFAULT_MODEL,
+      messages,
+      response_format: responseFormat,
+      temperature,
+    }),
+  });
+
+  if (!response.ok) {
+    const errorData = await response.text();
+    throw new Error(`OpenRouter API error: ${response.status} - ${errorData}`);
+  }
+
+  const data = await response.json();
+  return data.choices[0]?.message?.content || '';
+}
 
 // FIX: Added missing interface
 export interface SuggestedMission {
@@ -132,65 +168,29 @@ export const generateSmartObjectives = async (
     },
     promptTemplate: string
 ): Promise<SuggestedPerspective[]> => {
-    if (!process.env.API_KEY) {
-        console.error("Gemini API key is not configured.");
+    if (!process.env.OPENROUTER_API_KEY) {
+        console.error("OpenRouter API key is not configured.");
         return Promise.reject("API key not available.");
     }
     try {
-        const contents = promptTemplate
-            .replace('{{goalDescription}}', `"${input.goalDescription}"`)
-            .replace('{{motivation}}', `"${input.motivation}"`)
-            .replace('{{teamExpertise}}', `"${input.teamExpertise}"`);
+        const prompt = promptTemplate
+            .replace('{{goalDescription}}', input.goalDescription)
+            .replace('{{motivation}}', input.motivation)
+            .replace('{{teamExpertise}}', input.teamExpertise);
 
-        const response: GenerateContentResponse = await ai.models.generateContent({
-            model: "gemini-2.5-flash",
-            contents,
-            config: {
-                responseMimeType: "application/json",
-                responseSchema: {
-                    type: Type.OBJECT,
-                    properties: {
-                        perspectives: {
-                            type: Type.ARRAY,
-                            items: {
-                                type: Type.OBJECT,
-                                properties: {
-                                    perspectiveTitle: { type: Type.STRING },
-                                    perspectiveDescription: { type: Type.STRING },
-                                    objectives: {
-                                        type: Type.ARRAY,
-                                        items: {
-                                            type: Type.OBJECT,
-                                            properties: {
-                                                objectiveTitle: { type: Type.STRING },
-                                                objectiveDescription: { type: Type.STRING },
-                                                keyResults: {
-                                                    type: Type.ARRAY,
-                                                    items: {
-                                                        type: Type.OBJECT,
-                                                        properties: {
-                                                            title: { type: Type.STRING },
-                                                            type: { type: Type.STRING, enum: ['NUMBER', 'PERCENTAGE', 'CURRENCY'] },
-                                                            startValue: { type: Type.NUMBER },
-                                                            targetValue: { type: Type.NUMBER },
-                                                        },
-                                                        required: ["title", "type", "startValue", "targetValue"],
-                                                    },
-                                                },
-                                            },
-                                            required: ["objectiveTitle", "objectiveDescription", "keyResults"],
-                                        },
-                                    },
-                                },
-                                required: ["perspectiveTitle", "perspectiveDescription", "objectives"],
-                            },
-                        },
-                    },
-                },
-            },
-        });
-        const jsonText = response.text;
-        const parsedResponse = jsonText ? JSON.parse(jsonText) : null;
+        const systemPrompt = `You are an expert OKR and business strategy coach. Always respond with valid JSON only, no additional text.`;
+        const userPrompt = `${prompt}\n\nRespond with a JSON object containing a "perspectives" array. Each perspective should have: perspectiveTitle, perspectiveDescription, and objectives array. Each objective should have: objectiveTitle, objectiveDescription, and keyResults array. Each keyResult should have: title, type (one of: NUMBER, PERCENTAGE, CURRENCY), startValue (number), and targetValue (number).`;
+
+        const responseText = await callOpenRouter(
+            [
+                { role: 'system', content: systemPrompt },
+                { role: 'user', content: userPrompt }
+            ],
+            { type: 'json_object' },
+            0.7
+        );
+
+        const parsedResponse = JSON.parse(responseText);
 
         if (parsedResponse && parsedResponse.perspectives) {
             return parsedResponse.perspectives as SuggestedPerspective[];
@@ -198,7 +198,7 @@ export const generateSmartObjectives = async (
         return [];
 
     } catch (error) {
-        console.error("Error generating smart objectives from Gemini API:", error);
+        console.error("Error generating smart objectives from OpenRouter API:", error);
         throw new Error("Failed to generate AI smart objectives.");
     }
 };
@@ -208,55 +208,28 @@ export const suggestKeyResults = async (
   objectiveDescription: string,
   promptTemplate: string,
 ): Promise<SuggestedKR[]> => {
-    if (!process.env.API_KEY) {
-        console.error("Gemini API key is not configured.");
+    if (!process.env.OPENROUTER_API_KEY) {
+        console.error("OpenRouter API key is not configured.");
         return Promise.reject("API key not available.");
     }
   try {
-    const contents = promptTemplate
-        .replace('{{objectiveTitle}}', `"${objectiveTitle}"`)
-        .replace('{{objectiveDescription}}', `"${objectiveDescription}"`);
+    const prompt = promptTemplate
+        .replace('{{objectiveTitle}}', objectiveTitle)
+        .replace('{{objectiveDescription}}', objectiveDescription);
 
-    const response: GenerateContentResponse = await ai.models.generateContent({
-      model: "gemini-2.5-flash",
-      contents: contents,
-      config: {
-        responseMimeType: "application/json",
-        responseSchema: {
-          type: Type.OBJECT,
-          properties: {
-            suggestions: {
-              type: Type.ARRAY,
-              items: {
-                type: Type.OBJECT,
-                properties: {
-                  title: {
-                    type: Type.STRING,
-                    description: "The title of the Key Result.",
-                  },
-                  type: {
-                    type: Type.STRING,
-                    description: "The type of the metric (NUMBER, PERCENTAGE, CURRENCY).",
-                    enum: ['NUMBER', 'PERCENTAGE', 'CURRENCY'],
-                  },
-                  startValue: {
-                    type: Type.NUMBER,
-                    description: "The starting value of the metric.",
-                  },
-                  targetValue: {
-                    type: Type.NUMBER,
-                    description: "The target value to be achieved.",
-                  },
-                },
-                required: ["title", "type", "startValue", "targetValue"],
-              },
-            },
-          },
-        },
-      },
-    });
-    const jsonText = response.text;
-    const parsedResponse = jsonText ? JSON.parse(jsonText) : null;
+    const systemPrompt = `You are an expert at creating SMART Key Results. Always respond with valid JSON only, no additional text.`;
+    const userPrompt = `${prompt}\n\nRespond with a JSON object containing a "suggestions" array. Each suggestion should have: title (string), type (one of: NUMBER, PERCENTAGE, CURRENCY), startValue (number, typically 0 for new goals), and targetValue (number).`;
+
+    const responseText = await callOpenRouter(
+      [
+        { role: 'system', content: systemPrompt },
+        { role: 'user', content: userPrompt }
+      ],
+      { type: 'json_object' },
+      0.7
+    );
+
+    const parsedResponse = JSON.parse(responseText);
 
     if (parsedResponse && parsedResponse.suggestions) {
       return parsedResponse.suggestions;
@@ -264,7 +237,7 @@ export const suggestKeyResults = async (
     return [];
 
   } catch (error) {
-    console.error("Error fetching suggestions from Gemini API:", error);
+    console.error("Error fetching suggestions from OpenRouter API:", error);
     throw new Error("Failed to generate AI suggestions.");
   }
 };
@@ -275,23 +248,27 @@ export const analyzeOKRData = async (
   users: User[],
   promptTemplate: string
 ): Promise<string> => {
-  if (!process.env.API_KEY) {
-      console.error("Gemini API key is not configured.");
+  if (!process.env.OPENROUTER_API_KEY) {
+      console.error("OpenRouter API key is not configured.");
       return Promise.reject("API key not available.");
   }
 
   // Remove password from users data before sending to API
   const sanitizedUsers = users.map(({ password, ...user }) => user);
-  const contents = promptTemplate.replace('{{data}}', JSON.stringify({ objectives, users: sanitizedUsers }, null, 2));
+  const prompt = promptTemplate.replace('{{data}}', JSON.stringify({ objectives, users: sanitizedUsers }, null, 2));
 
   try {
-    const response: GenerateContentResponse = await ai.models.generateContent({
-      model: "gemini-2.5-flash",
-      contents: contents,
-    });
-    return response.text;
+    const responseText = await callOpenRouter(
+      [
+        { role: 'system', content: 'You are an expert business analyst specializing in OKR analysis. Provide clear, insightful analysis in Persian using Markdown formatting.' },
+        { role: 'user', content: prompt }
+      ],
+      undefined,
+      0.7
+    );
+    return responseText;
   } catch (error) {
-    console.error("Error fetching analysis from Gemini API:", error);
+    console.error("Error fetching analysis from OpenRouter API:", error);
     throw new Error("Failed to generate AI analysis.");
   }
 };

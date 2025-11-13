@@ -1,5 +1,4 @@
 import React, { useState, useRef, useEffect } from 'react';
-import { GoogleGenAI, Chat } from "@google/genai";
 import { SparklesIcon, ArrowRightIcon, UserIcon, PaperAirplaneIcon } from './Icons';
 import { Consultant } from '../types';
 
@@ -56,22 +55,21 @@ interface ConsultingPageProps {
   onBack: () => void;
 }
 
+const OPENROUTER_API_URL = 'https://openrouter.ai/api/v1/chat/completions';
+const DEFAULT_MODEL = 'openai/gpt-4o-mini';
+
 const ConsultingPage: React.FC<ConsultingPageProps> = ({ consultant, onBack }) => {
-    const [chat, setChat] = useState<Chat | null>(null);
+    const [conversationHistory, setConversationHistory] = useState<Array<{ role: 'system' | 'user' | 'assistant'; content: string }>>([]);
     const [messages, setMessages] = useState<Message[]>([]);
     const [userInput, setUserInput] = useState('');
     const [isLoading, setIsLoading] = useState(false);
     const messagesEndRef = useRef<HTMLDivElement>(null);
 
     useEffect(() => {
-        const ai = new GoogleGenAI({ apiKey: process.env.API_KEY! });
-        const newChat = ai.chats.create({
-            model: 'gemini-2.5-flash',
-            config: {
-                systemInstruction: consultant.systemInstruction,
-            },
-        });
-        setChat(newChat);
+        // Initialize conversation with system instruction
+        setConversationHistory([
+            { role: 'system', content: consultant.systemInstruction }
+        ]);
         setMessages([{ role: 'model', text: `سلام! من ${consultant.name} هستم. چطور می‌توانم به شما کمک کنم؟` }]);
     }, [consultant]);
 
@@ -80,7 +78,7 @@ const ConsultingPage: React.FC<ConsultingPageProps> = ({ consultant, onBack }) =
     }, [messages]);
     
     const handleSendMessage = async () => {
-        if (!userInput.trim() || isLoading || !chat) return;
+        if (!userInput.trim() || isLoading || !process.env.OPENROUTER_API_KEY) return;
 
         const userMessage: Message = { role: 'user', text: userInput };
         setMessages(prev => [...prev, userMessage]);
@@ -88,8 +86,42 @@ const ConsultingPage: React.FC<ConsultingPageProps> = ({ consultant, onBack }) =
         setIsLoading(true);
 
         try {
-            const response = await chat.sendMessage({ message: userMessage.text });
-            const modelMessage: Message = { role: 'model', text: response.text };
+            // Update conversation history
+            const updatedHistory = [
+                ...conversationHistory,
+                { role: 'user', content: userInput }
+            ];
+
+            const response = await fetch(OPENROUTER_API_URL, {
+                method: 'POST',
+                headers: {
+                    'Authorization': `Bearer ${process.env.OPENROUTER_API_KEY}`,
+                    'Content-Type': 'application/json',
+                    'HTTP-Referer': process.env.OPENROUTER_HTTP_REFERER || window.location.origin,
+                    'X-Title': process.env.OPENROUTER_APP_NAME || 'TickUp',
+                },
+                body: JSON.stringify({
+                    model: DEFAULT_MODEL,
+                    messages: updatedHistory,
+                    temperature: 0.7,
+                }),
+            });
+
+            if (!response.ok) {
+                throw new Error(`API error: ${response.status}`);
+            }
+
+            const data = await response.json();
+            const assistantMessage = data.choices[0]?.message?.content || '';
+
+            // Update conversation history with assistant response
+            const finalHistory = [
+                ...updatedHistory,
+                { role: 'assistant', content: assistantMessage }
+            ];
+            setConversationHistory(finalHistory);
+
+            const modelMessage: Message = { role: 'model', text: assistantMessage };
             setMessages(prev => [...prev, modelMessage]);
         } catch (error) {
             console.error("Error sending message:", error);
